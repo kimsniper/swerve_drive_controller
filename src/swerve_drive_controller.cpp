@@ -169,6 +169,7 @@ controller_interface::CallbackReturn SwerveDriveController::on_configure(
 controller_interface::CallbackReturn SwerveDriveController::on_activate(
   const rclcpp_lifecycle::State &)
 {
+  subscriber_is_active_ = false;
   module_handles_.clear();
   module_handles_.reserve(params_.drive_joint_names.size());
 
@@ -191,14 +192,13 @@ controller_interface::CallbackReturn SwerveDriveController::on_activate(
   previous_publish_timestamp_ =
     rclcpp::Time(0, 0, RCL_CLOCK_UNINITIALIZED);
 
-  subscriber_is_active_ = true;
-
   for (auto & module : module_handles_) {
     module.drive_command.get().set_value(0.0);
     module.steering_command.get().set_value(
       module.steering_state.get().get_value());
   }
 
+  subscriber_is_active_ = true;
   return controller_interface::CallbackReturn::SUCCESS;
 }
 
@@ -219,6 +219,12 @@ controller_interface::CallbackReturn SwerveDriveController::on_deactivate(
 controller_interface::return_type SwerveDriveController::update(
   const rclcpp::Time & time, const rclcpp::Duration & period)
 {
+  if (!std::isfinite(period.seconds()) || period.seconds() < 0.0) {
+    RCLCPP_ERROR(get_node()->get_logger(), "Invalid controller update period.");
+    halt();
+    return controller_interface::return_type::ERROR;
+  }
+
   std::array<SwerveModuleState, Odometry::MODULE_COUNT> module_states;
   std::array<double, Kinematics::MODULE_COUNT> steering_positions;
 
@@ -315,6 +321,11 @@ controller_interface::return_type SwerveDriveController::update(
   const double command_age =
     (time - rclcpp::Time(command->header.stamp)).seconds();
 
+  if (command_age < 0.0) {
+    halt();
+    return controller_interface::return_type::OK;
+  }
+
   if (params_.cmd_vel_timeout > 0.0 && command_age > params_.cmd_vel_timeout) {
     halt();
     return controller_interface::return_type::OK;
@@ -358,6 +369,15 @@ void SwerveDriveController::velocity_command_callback(
     RCLCPP_WARN(
       get_node()->get_logger(),
       "Velocity command received while the controller is inactive.");
+    return;
+  }
+
+  if (
+    !std::isfinite(message->twist.linear.x) ||
+    !std::isfinite(message->twist.linear.y) ||
+    !std::isfinite(message->twist.angular.z))
+  {
+    RCLCPP_WARN(get_node()->get_logger(), "Ignoring nonfinite velocity command.");
     return;
   }
 

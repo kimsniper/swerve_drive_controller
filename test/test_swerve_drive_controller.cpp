@@ -452,6 +452,152 @@ TEST_F(TestSwerveDriveController, update_applies_lateral_command)
   }
 }
 
+TEST_F(TestSwerveDriveController, rejects_invalid_update_period)
+{
+  ASSERT_EQ(init_controller(), controller_interface::return_type::OK);
+  ASSERT_EQ(
+    controller_->on_configure(rclcpp_lifecycle::State()),
+    controller_interface::CallbackReturn::SUCCESS);
+
+  assign_interfaces();
+
+  ASSERT_EQ(
+    controller_->on_activate(rclcpp_lifecycle::State()),
+    controller_interface::CallbackReturn::SUCCESS);
+
+  EXPECT_EQ(
+    controller_->update(
+      rclcpp::Time(10, 0, RCL_ROS_TIME),
+      rclcpp::Duration::from_seconds(-0.01)),
+    controller_interface::return_type::ERROR);
+
+  EXPECT_THAT(drive_command_values_, ElementsAre(0.0, 0.0, 0.0, 0.0));
+}
+
+TEST_F(TestSwerveDriveController, rejects_nonfinite_velocity_commands)
+{
+  ASSERT_EQ(init_controller(), controller_interface::return_type::OK);
+  ASSERT_EQ(
+    controller_->on_configure(rclcpp_lifecycle::State()),
+    controller_interface::CallbackReturn::SUCCESS);
+
+  steering_state_values_ = {0.0, 0.0, 0.0, 0.0};
+  assign_interfaces();
+
+  ASSERT_EQ(
+    controller_->on_activate(rclcpp_lifecycle::State()),
+    controller_interface::CallbackReturn::SUCCESS);
+
+  const rclcpp::Time command_time(10, 0, RCL_ROS_TIME);
+  const double invalid = std::numeric_limits<double>::quiet_NaN();
+
+  publish_command(invalid, 0.0, 0.0, command_time);
+
+  EXPECT_EQ(
+    controller_->update(
+      command_time, rclcpp::Duration::from_seconds(0.01)),
+    controller_interface::return_type::OK);
+
+  EXPECT_THAT(drive_command_values_, ElementsAre(0.0, 0.0, 0.0, 0.0));
+
+  publish_command(0.0, invalid, 0.0, command_time);
+
+  EXPECT_EQ(
+    controller_->update(
+      command_time, rclcpp::Duration::from_seconds(0.01)),
+    controller_interface::return_type::OK);
+
+  EXPECT_THAT(drive_command_values_, ElementsAre(0.0, 0.0, 0.0, 0.0));
+
+  publish_command(0.0, 0.0, invalid, command_time);
+
+  EXPECT_EQ(
+    controller_->update(
+      command_time, rclcpp::Duration::from_seconds(0.01)),
+    controller_interface::return_type::OK);
+
+  EXPECT_THAT(drive_command_values_, ElementsAre(0.0, 0.0, 0.0, 0.0));
+}
+
+TEST_F(TestSwerveDriveController, future_dated_command_halts_drive)
+{
+  ASSERT_EQ(init_controller(), controller_interface::return_type::OK);
+  ASSERT_EQ(
+    controller_->on_configure(rclcpp_lifecycle::State()),
+    controller_interface::CallbackReturn::SUCCESS);
+
+  steering_state_values_ = {0.0, 0.0, 0.0, 0.0};
+  assign_interfaces();
+
+  ASSERT_EQ(
+    controller_->on_activate(rclcpp_lifecycle::State()),
+    controller_interface::CallbackReturn::SUCCESS);
+
+  const rclcpp::Time update_time(10, 0, RCL_ROS_TIME);
+  const rclcpp::Time future_time(11, 0, RCL_ROS_TIME);
+  const auto period = rclcpp::Duration::from_seconds(0.01);
+
+  publish_command(1.0, 0.0, 0.0, future_time);
+
+  EXPECT_EQ(
+    controller_->update(update_time, period),
+    controller_interface::return_type::OK);
+
+  EXPECT_THAT(drive_command_values_, ElementsAre(0.0, 0.0, 0.0, 0.0));
+}
+
+TEST_F(TestSwerveDriveController, reactivation_clears_previous_command)
+{
+  ASSERT_EQ(init_controller(), controller_interface::return_type::OK);
+  ASSERT_EQ(
+    controller_->on_configure(rclcpp_lifecycle::State()),
+    controller_interface::CallbackReturn::SUCCESS);
+
+  steering_state_values_ = {0.0, 0.0, 0.0, 0.0};
+  assign_interfaces();
+
+  ASSERT_EQ(
+    controller_->on_activate(rclcpp_lifecycle::State()),
+    controller_interface::CallbackReturn::SUCCESS);
+
+  const rclcpp::Time command_time(10, 0, RCL_ROS_TIME);
+  const auto period = rclcpp::Duration::from_seconds(0.01);
+
+  publish_command(1.0, 0.0, 0.0, command_time);
+
+  ASSERT_EQ(
+    controller_->update(command_time, period),
+    controller_interface::return_type::OK);
+
+  EXPECT_THAT(drive_command_values_, ElementsAre(10.0, 10.0, 10.0, 10.0));
+
+  ASSERT_EQ(
+    controller_->on_deactivate(rclcpp_lifecycle::State()),
+    controller_interface::CallbackReturn::SUCCESS);
+
+  EXPECT_THAT(drive_command_values_, ElementsAre(0.0, 0.0, 0.0, 0.0));
+
+  ASSERT_EQ(
+    controller_->on_activate(rclcpp_lifecycle::State()),
+    controller_interface::CallbackReturn::SUCCESS);
+
+  const auto next_time = command_time + period;
+
+  EXPECT_EQ(
+    controller_->update(next_time, period),
+    controller_interface::return_type::OK);
+
+  EXPECT_THAT(drive_command_values_, ElementsAre(0.0, 0.0, 0.0, 0.0));
+
+  publish_command(0.5, 0.0, 0.0, next_time);
+
+  EXPECT_EQ(
+    controller_->update(next_time, period),
+    controller_interface::return_type::OK);
+
+  EXPECT_THAT(drive_command_values_, ElementsAre(5.0, 5.0, 5.0, 5.0));
+}
+
 TEST_F(TestSwerveDriveController, stale_command_halts_drive)
 {
   ASSERT_EQ(init_controller(), controller_interface::return_type::OK);
